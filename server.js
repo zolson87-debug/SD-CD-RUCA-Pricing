@@ -272,81 +272,58 @@ async function getCentralDispatchAccessToken() {
   return cdTokenCache.accessToken;
 }
 
-function collectNumericCandidates(node, path = [], out = []) {
-  if (node === null || node === undefined) return out;
-
-  if (typeof node === "number" && Number.isFinite(node)) {
-    out.push({
-      path: path.join("."),
-      key: String(path[path.length - 1] || ""),
-      value: node
-    });
-    return out;
-  }
-
-  if (Array.isArray(node)) {
-    node.forEach((item, index) =>
-      collectNumericCandidates(item, [...path, String(index)], out)
-    );
-    return out;
-  }
-
-  if (typeof node === "object") {
-    Object.entries(node).forEach(([key, value]) => {
-      collectNumericCandidates(value, [...path, key], out);
-    });
-  }
-
-  return out;
-}
-
-function findFirstNumberByKeywords(node, keywords) {
-  const list = collectNumericCandidates(node);
-  const loweredKeywords = keywords.map((k) => k.toLowerCase());
-
-  const exact = list.find((item) => {
-    const haystack = `${item.path}`.toLowerCase();
-    return loweredKeywords.some((keyword) => haystack.includes(keyword));
-  });
-
-  return exact ? exact.value : null;
-}
-
 function summarizeCentralDispatchResponse(cdJson) {
   const items = Array.isArray(cdJson?.items) ? cdJson.items : [];
-  const firstItem = items[0] || null;
-  const target = firstItem || cdJson || {};
 
-  const low = findFirstNumberByKeywords(target, ["low", "minimum", "min"]);
-  const avg = findFirstNumberByKeywords(target, [
-    "average",
-    "avg",
-    "mean",
-    "median",
-    "recommended",
-    "price"
-  ]);
-  const high = findFirstNumberByKeywords(target, ["high", "maximum", "max"]);
-  const distanceMiles = findFirstNumberByKeywords(target, ["distance", "mile"]);
-  const sampleSize = findFirstNumberByKeywords(target, [
-    "sample",
-    "count",
-    "comparable"
-  ]);
+  if (!items.length) {
+    return {
+      count: 0,
+      limit: cdJson?.limit ?? null,
+      low: null,
+      predicted: null,
+      high: null,
+      distance_miles: null,
+      sample_size: 0,
+      predicted_price_per_mile: null
+    };
+  }
 
-  const pricePerMile =
-    avg && distanceMiles ? Number((avg / distanceMiles).toFixed(2)) : null;
+  const first = items[0];
+
+  const low =
+    typeof first.lowPrice === "number" ? first.lowPrice : null;
+  const predicted =
+    typeof first.meanPredictedPrice === "number" ? first.meanPredictedPrice : null;
+  const high =
+    typeof first.highPrice === "number" ? first.highPrice : null;
+
+  const distances = items
+    .map((item) => {
+      if (typeof item.dispatchDistance === "number") return item.dispatchDistance;
+      if (typeof item.listingDistance === "number") return item.listingDistance;
+      return null;
+    })
+    .filter((value) => typeof value === "number");
+
+  const avgDistance =
+    distances.length > 0
+      ? Math.round(distances.reduce((sum, value) => sum + value, 0) / distances.length)
+      : null;
+
+  const predictedPerMile =
+    typeof predicted === "number" && typeof avgDistance === "number" && avgDistance > 0
+      ? Number((predicted / avgDistance).toFixed(2))
+      : null;
 
   return {
-    count: Number.isFinite(cdJson?.count) ? cdJson.count : items.length,
-    limit: Number.isFinite(cdJson?.limit) ? cdJson.limit : null,
+    count: typeof cdJson?.count === "number" ? cdJson.count : items.length,
+    limit: typeof cdJson?.limit === "number" ? cdJson.limit : null,
     low,
-    average: avg,
+    predicted,
     high,
-    distance_miles: distanceMiles,
-    sample_size: sampleSize,
-    average_price_per_mile: pricePerMile,
-    parsed_from_first_item: Boolean(firstItem)
+    distance_miles: avgDistance,
+    sample_size: items.length,
+    predicted_price_per_mile: predictedPerMile
   };
 }
 
@@ -415,17 +392,6 @@ app.get("/session", requireAuth, (req, res) => {
   res.json({
     authenticated: true,
     username: req.user.username
-  });
-});
-
-app.get("/debug-files", (req, res) => {
-  res.json({
-    cwd: process.cwd(),
-    loginPath: path.resolve(process.cwd(), "login.html"),
-    indexPath: path.resolve(process.cwd(), "index.html"),
-    loginExists: fs.existsSync(path.resolve(process.cwd(), "login.html")),
-    indexExists: fs.existsSync(path.resolve(process.cwd(), "index.html")),
-    files: fs.readdirSync(process.cwd())
   });
 });
 
