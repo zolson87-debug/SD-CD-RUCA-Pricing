@@ -290,12 +290,16 @@ function summarizeCentralDispatchResponse(cdJson) {
 
   const first = items[0];
 
-  const low =
+  const rawLow =
     typeof first.lowPrice === "number" ? first.lowPrice : null;
-  const predicted =
+  const rawPredicted =
     typeof first.meanPredictedPrice === "number" ? first.meanPredictedPrice : null;
-  const high =
+  const rawHigh =
     typeof first.highPrice === "number" ? first.highPrice : null;
+
+  const low = rawLow !== null ? Math.round(rawLow) : null;
+  const predicted = rawPredicted !== null ? Math.round(rawPredicted) : null;
+  const high = rawHigh !== null ? Math.round(rawHigh) : null;
 
   const distances = items
     .map((item) => {
