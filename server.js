@@ -6,6 +6,7 @@ const crypto = require("crypto");
 const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+app.use(express.static(process.cwd()));
 
 const SUPERDISPATCH_URL =
   process.env.SUPERDISPATCH_PRICING_URL ||
@@ -27,7 +28,9 @@ if (!SUPERDISPATCH_API_KEY) {
   console.warn("WARNING: SUPERDISPATCH_API_KEY is not set.");
 }
 if (!CD_CLIENT_ID || !CD_CLIENT_SECRET) {
-  console.warn("WARNING: CD_CLIENT_ID or CD_CLIENT_SECRET is not set. Central Dispatch pricing will be unavailable.");
+  console.warn(
+    "WARNING: CD_CLIENT_ID or CD_CLIENT_SECRET is not set. Central Dispatch pricing will be unavailable."
+  );
 }
 if (!APP_USERNAME || !APP_PASSWORD) {
   console.warn("WARNING: APP_USERNAME or APP_PASSWORD is not set.");
@@ -157,30 +160,35 @@ function buildCentralDispatchPayload({ pickup, delivery, vehicles, trailer_type 
   ];
 
   const cdVehicles = (Array.isArray(vehicles) ? vehicles : []).map((vehicle) => {
-    const year = vehicle?.year !== undefined && vehicle?.year !== null && vehicle?.year !== ""
-      ? String(vehicle.year)
-      : undefined;
+    const vin = toTrimmedString(vehicle?.vin);
+    const year =
+      vehicle?.year !== undefined &&
+      vehicle?.year !== null &&
+      String(vehicle.year).trim() !== ""
+        ? String(vehicle.year).trim()
+        : "";
 
+    const make = toTrimmedString(vehicle?.make);
+    const model = toTrimmedString(vehicle?.model);
     const mappedVehicleType = mapVehicleTypeForCD(vehicle?.type);
 
     const built = {
-      year,
-      make: toTrimmedString(vehicle?.make),
-      model: toTrimmedString(vehicle?.model),
       isOperable: !Boolean(vehicle?.is_inoperable),
       pickupStopNumber: 1,
       dropOffStopNumber: 2
     };
 
+    if (vin) {
+      built.vin = vin;
+    } else {
+      if (year) built.year = year;
+      if (make) built.make = make;
+      if (model) built.model = model;
+    }
+
     if (mappedVehicleType) {
       built.vehicleType = mappedVehicleType;
     }
-
-    Object.keys(built).forEach((key) => {
-      if (built[key] === undefined || built[key] === "") {
-        delete built[key];
-      }
-    });
 
     return built;
   });
@@ -193,8 +201,30 @@ function buildCentralDispatchPayload({ pickup, delivery, vehicles, trailer_type 
   };
 }
 
+function validateCentralDispatchVehicles(cdPayload) {
+  const errors = [];
+  const vehicles = Array.isArray(cdPayload?.vehicles) ? cdPayload.vehicles : [];
+
+  vehicles.forEach((vehicle, index) => {
+    const hasVin = Boolean(toTrimmedString(vehicle?.vin));
+    const hasYearMakeModel =
+      Boolean(toTrimmedString(vehicle?.year)) &&
+      Boolean(toTrimmedString(vehicle?.make)) &&
+      Boolean(toTrimmedString(vehicle?.model));
+
+    if (!hasVin && !hasYearMakeModel) {
+      errors.push(
+        `Vehicle ${index + 1} must have either VIN or Year + Make + Model for Central Dispatch.`
+      );
+    }
+  });
+
+  return errors;
+}
+
 async function getCentralDispatchAccessToken() {
   const now = Date.now();
+
   if (cdTokenCache.accessToken && now < cdTokenCache.expiresAt) {
     return cdTokenCache.accessToken;
   }
@@ -219,15 +249,21 @@ async function getCentralDispatchAccessToken() {
   try {
     json = JSON.parse(rawText);
   } catch {
-    throw new Error(`Central Dispatch token request did not return valid JSON. Status ${response.status}.`);
+    throw new Error(
+      `Central Dispatch token request did not return valid JSON. Status ${response.status}.`
+    );
   }
 
   if (!response.ok || !json.access_token) {
     const message = json.error_description || json.error || rawText;
-    throw new Error(`Central Dispatch token request failed (${response.status}): ${message}`);
+    throw new Error(
+      `Central Dispatch token request failed (${response.status}): ${message}`
+    );
   }
 
-  const expiresInMs = Math.max((Number(json.expires_in) || 3600) - 60, 60) * 1000;
+  const expiresInMs =
+    Math.max((Number(json.expires_in) || 3600) - 60, 60) * 1000;
+
   cdTokenCache = {
     accessToken: json.access_token,
     expiresAt: now + expiresInMs
@@ -240,12 +276,18 @@ function collectNumericCandidates(node, path = [], out = []) {
   if (node === null || node === undefined) return out;
 
   if (typeof node === "number" && Number.isFinite(node)) {
-    out.push({ path: path.join("."), key: String(path[path.length - 1] || ""), value: node });
+    out.push({
+      path: path.join("."),
+      key: String(path[path.length - 1] || ""),
+      value: node
+    });
     return out;
   }
 
   if (Array.isArray(node)) {
-    node.forEach((item, index) => collectNumericCandidates(item, [...path, String(index)], out));
+    node.forEach((item, index) =>
+      collectNumericCandidates(item, [...path, String(index)], out)
+    );
     return out;
   }
 
@@ -276,12 +318,24 @@ function summarizeCentralDispatchResponse(cdJson) {
   const target = firstItem || cdJson || {};
 
   const low = findFirstNumberByKeywords(target, ["low", "minimum", "min"]);
-  const avg = findFirstNumberByKeywords(target, ["average", "avg", "mean", "median", "recommended", "price"]);
+  const avg = findFirstNumberByKeywords(target, [
+    "average",
+    "avg",
+    "mean",
+    "median",
+    "recommended",
+    "price"
+  ]);
   const high = findFirstNumberByKeywords(target, ["high", "maximum", "max"]);
   const distanceMiles = findFirstNumberByKeywords(target, ["distance", "mile"]);
-  const sampleSize = findFirstNumberByKeywords(target, ["sample", "count", "comparable"]);
+  const sampleSize = findFirstNumberByKeywords(target, [
+    "sample",
+    "count",
+    "comparable"
+  ]);
 
-  const pricePerMile = avg && distanceMiles ? Number((avg / distanceMiles).toFixed(2)) : null;
+  const pricePerMile =
+    avg && distanceMiles ? Number((avg / distanceMiles).toFixed(2)) : null;
 
   return {
     count: Number.isFinite(cdJson?.count) ? cdJson.count : items.length,
@@ -304,7 +358,7 @@ app.get("/login", (req, res) => {
     return res.redirect("/");
   }
 
-  res.sendFile(path.join(__dirname, "login.html"));
+  return res.sendFile(path.resolve(process.cwd(), "login.html"));
 });
 
 app.post("/login", (req, res) => {
@@ -312,7 +366,9 @@ app.post("/login", (req, res) => {
   const password = String(req.body.password || "");
 
   if (!APP_USERNAME || !APP_PASSWORD) {
-    return res.status(500).send("Server auth environment variables are not configured.");
+    return res
+      .status(500)
+      .send("Server auth environment variables are not configured.");
   }
 
   if (username !== APP_USERNAME || password !== APP_PASSWORD) {
@@ -324,7 +380,11 @@ app.post("/login", (req, res) => {
 
   res.setHeader(
     "Set-Cookie",
-    `auth_session=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200${isProduction ? "; Secure" : ""}`
+    `auth_session=${encodeURIComponent(
+      token
+    )}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200${
+      isProduction ? "; Secure" : ""
+    }`
   );
 
   res.redirect("/");
@@ -335,7 +395,9 @@ app.post("/logout", (req, res) => {
 
   res.setHeader(
     "Set-Cookie",
-    `auth_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${isProduction ? "; Secure" : ""}`
+    `auth_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${
+      isProduction ? "; Secure" : ""
+    }`
   );
 
   res.redirect("/login");
@@ -346,13 +408,24 @@ app.get("/health", (req, res) => {
 });
 
 app.get("/", requireAuth, (req, res) => {
-  res.sendFile(path.join(__dirname, "index.html"));
+  return res.sendFile(path.resolve(process.cwd(), "index.html"));
 });
 
 app.get("/session", requireAuth, (req, res) => {
   res.json({
     authenticated: true,
     username: req.user.username
+  });
+});
+
+app.get("/debug-files", (req, res) => {
+  res.json({
+    cwd: process.cwd(),
+    loginPath: path.resolve(process.cwd(), "login.html"),
+    indexPath: path.resolve(process.cwd(), "index.html"),
+    loginExists: fs.existsSync(path.resolve(process.cwd(), "login.html")),
+    indexExists: fs.existsSync(path.resolve(process.cwd(), "index.html")),
+    files: fs.readdirSync(process.cwd())
   });
 });
 
@@ -368,7 +441,8 @@ app.post("/quote", requireAuth, async (req, res) => {
 
     if (!SUPERDISPATCH_API_KEY) {
       return res.status(500).json({
-        error: "Server misconfigured: SUPERDISPATCH_API_KEY is not set on the server."
+        error:
+          "Server misconfigured: SUPERDISPATCH_API_KEY is not set on the server."
       });
     }
 
@@ -393,12 +467,19 @@ app.post("/quote", requireAuth, async (req, res) => {
     });
 
     const canCallCentralDispatch = Boolean(CD_CLIENT_ID && CD_CLIENT_SECRET);
-    const cdPayload = buildCentralDispatchPayload({ pickup, delivery, vehicles, trailer_type });
+    const cdPayload = buildCentralDispatchPayload({
+      pickup,
+      delivery,
+      vehicles,
+      trailer_type
+    });
+    const cdValidationErrors = validateCentralDispatchVehicles(cdPayload);
 
     let cdPromise = null;
-    if (canCallCentralDispatch) {
+    if (canCallCentralDispatch && cdValidationErrors.length === 0) {
       cdPromise = (async () => {
         const token = await getCentralDispatchAccessToken();
+
         return fetch(CD_PRICING_URL, {
           method: "POST",
           headers: {
@@ -439,7 +520,7 @@ app.post("/quote", requireAuth, async (req, res) => {
         const cdRawText = await cdResponse.text();
         centraldispatch.status = cdResponse.status;
 
-        let cdJson;
+        let cdJson = null;
         try {
           cdJson = JSON.parse(cdRawText);
         } catch {
@@ -461,11 +542,14 @@ app.post("/quote", requireAuth, async (req, res) => {
         centraldispatch.error = { message: err.message };
       }
     } else {
-      centraldispatch.error = canCallCentralDispatch
-        ? null
-        : {
+      centraldispatch.error = !canCallCentralDispatch
+        ? {
             message:
               "Central Dispatch credentials are not configured on the server. Set CD_CLIENT_ID and CD_CLIENT_SECRET to enable CD pricing."
+          }
+        : {
+            message: "Central Dispatch vehicle validation failed before API call.",
+            details: cdValidationErrors
           };
     }
 
